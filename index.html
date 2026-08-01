@@ -343,4 +343,734 @@ function renderShell(){
         </div>
       </div>
     </div>
-    <div cla
+    <div class="container" id="tabContent"></div>
+  </div>`));
+
+  app.querySelectorAll('.tab-btn').forEach(btn=>{
+    btn.addEventListener('click', ()=>{ activeTab = btn.dataset.tab; syncTabUI(); renderTab(); });
+  });
+  $('#logoutBtn').addEventListener('click', async ()=>{
+    await supabase.auth.signOut();
+    currentUser = null;
+    toast('Logged out','info');
+    renderLogin();
+  });
+
+  syncTabUI();
+  loadMovies();
+}
+function syncTabUI(){
+  app.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('active', b.dataset.tab===activeTab));
+}
+
+async function loadMovies(){
+  const { data, error } = await supabase.from('movies').select('*').order('created_at', {ascending:false});
+  if(error){ toast('Could not load movies: '+error.message,'error'); movies = []; }
+  else movies = data || [];
+  renderTab();
+}
+
+function renderTab(){
+  if(activeTab==='dashboard') renderDashboard();
+  else if(activeTab==='movies') renderMoviesTab();
+  else if(activeTab==='episodes') renderEpisodesTab();
+  else renderSettingsTab();
+}
+
+/* ---------- dashboard ---------- */
+function renderDashboard(){
+  const c = document.getElementById('tabContent');
+  const genreCount = new Set(movies.flatMap(m=>(m.genre||'').split(',').map(s=>s.trim()).filter(Boolean))).size;
+  const recent = movies.slice(0,5);
+  c.innerHTML = `
+    <div class="page-head"><div><h1>Dashboard</h1><p>A quick look at your catalogue.</p></div></div>
+    <div class="stat-grid">
+      <div class="stat-card"><i class="fa-solid fa-clapperboard"></i><div class="n">${movies.length}</div><div class="l">Total movies</div></div>
+      <div class="stat-card"><i class="fa-solid fa-tags"></i><div class="n">${genreCount}</div><div class="l">Genres in use</div></div>
+      <div class="stat-card"><i class="fa-solid fa-video"></i><div class="n">${movies.filter(m=>m.video_url).length}</div><div class="l">With video uploaded</div></div>
+    </div>
+    <h3 style="font-family:var(--font-display);font-size:1rem;margin-bottom:12px;">Recently added</h3>
+    <div class="recent-list">
+      ${recent.length ? recent.map(m=>`
+        <div class="recent-row">
+          <div class="recent-thumb" style="${m.poster_url?`background-image:url('${escapeHtml(m.poster_url)}')`:''}">${m.poster_url?'':'<i class=\"fa-solid fa-film\"></i>'}</div>
+          <div><div class="t">${escapeHtml(m.title)}</div><div class="d">${m.genre?escapeHtml(m.genre):'No genre'} · ${m.year||'—'}</div></div>
+        </div>`).join('') : `<div class="empty-row" style="padding:40px 0;text-align:center;color:var(--text-dim);"><i class="fa-solid fa-inbox" style="font-size:1.6rem;color:var(--accent);display:block;margin-bottom:8px;"></i>Nothing added yet.</div>`}
+    </div>`;
+}
+
+/* ---------- movies tab ---------- */
+function renderMoviesTab(){
+  const c = document.getElementById('tabContent');
+  c.innerHTML = `
+    <div class="page-head">
+      <div><h1>Movies</h1><p>Add, edit, and remove titles in your catalogue.</p></div>
+      <button class="btn btn-primary" id="addBtn"><i class="fa-solid fa-plus"></i> Add movie</button>
+    </div>
+    <div class="toolbar">
+      <div class="search-box"><i class="fa-solid fa-magnifying-glass" style="color:var(--text-dim);"></i><input id="searchInput" placeholder="Search movies…"></div>
+    </div>
+    <div class="table-card">
+      <table>
+        <thead><tr><th>Title</th><th>Description</th><th>Genre</th><th>Year</th><th>Video</th><th></th></tr></thead>
+        <tbody id="movieTbody"></tbody>
+      </table>
+    </div>`;
+  $('#addBtn').addEventListener('click', ()=>openMovieModal(null));
+  let deb;
+  $('#searchInput').value = searchQuery;
+  $('#searchInput').addEventListener('input', e=>{
+    clearTimeout(deb);
+    deb = setTimeout(()=>{ searchQuery = e.target.value.toLowerCase(); renderMovieRows(); }, 250);
+  });
+  renderMovieRows();
+}
+function renderMovieRows(){
+  const tbody = document.getElementById('movieTbody');
+  if(!tbody) return;
+  let list = movies;
+  if(searchQuery) list = list.filter(m=>(m.title||'').toLowerCase().includes(searchQuery));
+  if(!list.length){
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="6"><i class="fa-solid fa-clapperboard"></i>${movies.length?'No movies match your search.':'No movies yet — add your first one.'}</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = list.map(m=>`
+    <tr>
+      <td><div class="thumb-cell"><div class="thumb" style="${m.poster_url?`background-image:url('${escapeHtml(m.poster_url)}')`:''}">${m.poster_url?'':'<i class=\"fa-solid fa-film\"></i>'}</div><span class="title">${escapeHtml(m.title)}</span></div></td>
+      <td class="desc-cell" title="${escapeHtml(m.description||'')}">${escapeHtml(m.description||'—')}</td>
+      <td>${m.genre?`<span class="pill">${escapeHtml(m.genre)}</span>`:'—'}</td>
+      <td>${m.year||'—'}</td>
+      <td>${m.video_url?`<a class="btn-icon" href="${escapeHtml(m.video_url)}" target="_blank" rel="noopener" title="Open video"><i class="fa-solid fa-play"></i></a>`:`<span class="pill">Not uploaded</span>`}</td>
+      <td><div class="row-actions">
+        <button class="btn-icon" title="Edit" onclick="window.__editMovie(${m.id})"><i class="fa-solid fa-pen"></i></button>
+        <button class="btn-icon danger" title="Delete" onclick="window.__deleteMovie(${m.id})"><i class="fa-solid fa-trash"></i></button>
+      </div></td>
+    </tr>`).join('');
+}
+window.__editMovie = id => openMovieModal(movies.find(m=>m.id===id));
+window.__deleteMovie = async id => {
+  if(!confirm('Delete this movie? This can\'t be undone.')) return;
+  const { error } = await supabase.from('movies').delete().eq('id', id);
+  if(error){ toast('Delete failed: '+error.message,'error'); return; }
+  movies = movies.filter(m=>m.id!==id);
+  renderTab();
+  toast('Movie deleted','success');
+};
+
+/* ---------- episodes tab ---------- */
+let episodes = [];
+let selectedMovieId = null;
+
+async function loadEpisodes(movieId){
+  if(!movieId){ episodes = []; return; }
+  const { data, error } = await supabase.from('episodes').select('*').eq('movie_id', movieId).order('season',{ascending:true}).order('episode_number',{ascending:true});
+  if(error){ toast('Could not load episodes: '+error.message,'error'); episodes = []; }
+  else episodes = data || [];
+}
+
+function renderEpisodesTab(){
+  const c = document.getElementById('tabContent');
+  if(!selectedMovieId && movies.length) selectedMovieId = movies[0].id;
+  c.innerHTML = `
+    <div class="page-head">
+      <div><h1>Episodes &amp; Seasons</h1><p>Manage episodes per title, including "coming soon" placeholders.</p></div>
+      <button class="btn btn-primary" id="addEpBtn" ${movies.length?'':'disabled'}><i class="fa-solid fa-plus"></i> Add episode</button>
+    </div>
+    <div class="toolbar">
+      <select id="movieSelect" style="background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:10px 14px;min-width:220px;">
+        ${movies.length ? movies.map(m=>`<option value="${m.id}" ${m.id===selectedMovieId?'selected':''}>${escapeHtml(m.title)}</option>`).join('') : '<option>Add a movie first</option>'}
+      </select>
+    </div>
+    <div class="table-card">
+      <table>
+        <thead><tr><th>S/E</th><th>Title</th><th>Status</th><th>Coming date</th><th>Video</th><th></th></tr></thead>
+        <tbody id="epTbody"><tr class="empty-row"><td colspan="6"><i class="fa-solid fa-spinner fa-spin"></i>Loading…</td></tr></tbody>
+      </table>
+    </div>`;
+  $('#movieSelect').addEventListener('change', async e=>{
+    selectedMovieId = parseInt(e.target.value);
+    await loadEpisodes(selectedMovieId);
+    renderEpisodeRows();
+  });
+  $('#addEpBtn').addEventListener('click', ()=>openEpisodeModal(null));
+  (async ()=>{ await loadEpisodes(selectedMovieId); renderEpisodeRows(); })();
+}
+
+function renderEpisodeRows(){
+  const tbody = document.getElementById('epTbody');
+  if(!tbody) return;
+  if(!episodes.length){
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="6"><i class="fa-solid fa-list-ol"></i>No episodes yet for this title.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = episodes.map(e=>`
+    <tr>
+      <td>S${e.season||1} · E${e.episode_number}</td>
+      <td>${escapeHtml(e.title||'Episode '+e.episode_number)}</td>
+      <td>${e.status==='released' ? '<span class="pill" style="color:var(--success);border-color:rgba(63,207,142,.35);">Released</span>' : '<span class="pill" style="color:var(--accent);border-color:rgba(91,141,239,.35);">Coming soon</span>'}</td>
+      <td>${e.release_date || '—'}</td>
+      <td>${e.video_url?`<a class="btn-icon" href="${escapeHtml(e.video_url)}" target="_blank" rel="noopener" title="Open video"><i class="fa-solid fa-play"></i></a>`:'—'}</td>
+      <td><div class="row-actions">
+        <button class="btn-icon" title="Edit" onclick="window.__editEpisode(${e.id})"><i class="fa-solid fa-pen"></i></button>
+        <button class="btn-icon danger" title="Delete" onclick="window.__deleteEpisode(${e.id})"><i class="fa-solid fa-trash"></i></button>
+      </div></td>
+    </tr>`).join('');
+}
+window.__editEpisode = id => openEpisodeModal(episodes.find(e=>e.id===id));
+window.__deleteEpisode = async id => {
+  if(!confirm('Delete this episode?')) return;
+  const { error } = await supabase.from('episodes').delete().eq('id', id);
+  if(error){ toast('Delete failed: '+error.message,'error'); return; }
+  episodes = episodes.filter(e=>e.id!==id);
+  renderEpisodeRows();
+  toast('Episode deleted','success');
+};
+
+let pendingEpVideoFile = null;
+let pendingEpBgFile = null;
+
+function guessMediaType(urlOrName){
+  return /\.(mp4|webm|mov|m4v)(\?|$)/i.test(urlOrName||'') ? 'video' : 'image';
+}
+
+function openEpisodeModal(episode){
+  pendingEpVideoFile = null;
+  pendingEpBgFile = null;
+  const isEdit = !!episode;
+  const movieId = episode?.movie_id || selectedMovieId;
+  const overlay = el(`
+  <div class="modal-overlay" id="epModalOverlay">
+    <div class="modal-box">
+      <div class="modal-top">
+        <div><h2>${isEdit?'Edit episode':'Add an episode'}</h2><p>For ${escapeHtml(movies.find(m=>m.id===movieId)?.title||'this title')}</p></div>
+        <button class="btn-icon" id="epModalCloseBtn"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="two-col">
+        <div class="field"><label>Season</label><input id="eSeason" type="number" min="1" value="${episode?.season||1}"></div>
+        <div class="field"><label>Episode #</label><input id="eNum" type="number" min="1" value="${episode?.episode_number||''}"></div>
+      </div>
+      <div class="field"><label>Title (optional)</label><input id="eTitle" value="${escapeHtml(episode?.title||'')}" placeholder="e.g. The Ash Frontier"></div>
+
+      <div class="field">
+        <label>Status</label>
+        <div class="seg-toggle" id="epStatusToggle">
+          <button type="button" class="seg-btn" data-status="released">Released</button>
+          <button type="button" class="seg-btn" data-status="coming_soon">Coming soon</button>
+        </div>
+      </div>
+
+      <div id="epReleasedFields">
+        <div class="field">
+          <label>Video</label>
+          <div class="seg-toggle" id="epVideoModeToggle">
+            <button type="button" class="seg-btn" data-mode="file">Upload from device</button>
+            <button type="button" class="seg-btn" data-mode="link">Paste a link</button>
+          </div>
+          <div id="epVideoFileMode">
+            <label class="upload-box" for="eVideoFile"><i class="fa-solid fa-file-video"></i> Click to choose a video from your device<div class="fname" id="eVideoFname"></div><input id="eVideoFile" type="file" accept="video/*"></label>
+            <div class="progress-track" id="epVideoProgressTrack"><div class="progress-fill" id="epVideoProgressFill"></div></div>
+            <div class="progress-label" id="epVideoProgressLabel"></div>
+            <div class="hint">Free Supabase plans cap uploads at 50MB.</div>
+          </div>
+          <div id="epVideoLinkMode" class="hidden">
+            <input id="eVideoUrl" placeholder="https://your-video-host.com/episode.mp4">
+          </div>
+        </div>
+      </div>
+
+      <div id="epComingFields">
+        <div class="field"><label>Release date (optional)</label><input id="eReleaseDate" type="date" value="${episode?.release_date||''}"><div class="hint">Leave blank to just show "Coming Soon" with no date.</div></div>
+        <div class="field">
+          <label>Background (image/GIF or short looping video)</label>
+          <div class="seg-toggle" id="epBgModeToggle">
+            <button type="button" class="seg-btn" data-mode="file">Upload from device</button>
+            <button type="button" class="seg-btn" data-mode="link">Paste a link</button>
+          </div>
+          <div id="epBgFileMode">
+            <label class="upload-box" for="eBgFile"><i class="fa-solid fa-photo-film"></i> Click to choose an image, GIF, or video<div class="fname" id="eBgFname"></div><input id="eBgFile" type="file" accept="image/*,video/*"></label>
+          </div>
+          <div id="epBgLinkMode" class="hidden">
+            <input id="eBgUrl" placeholder="https://.../teaser.mp4 or .gif">
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="field">
+            <label class="settings-row" style="padding:0;"><span>Fade animation</span></label>
+            <div class="toggle-row" style="display:flex;align-items:center;gap:10px;">
+              <button type="button" id="eFadeToggle" class="btn-icon" style="width:100%;justify-content:center;display:flex;"><i class="fa-solid fa-toggle-on"></i>&nbsp;On</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Speed <span style="color:var(--text-dim);font-weight:400;" id="speedNote">(video backgrounds only)</span></label>
+            <input id="eSpeed" type="range" min="0.25" max="2" step="0.05" value="${episode?.bg_speed||1}">
+            <div class="hint" id="speedLabel">1.0×</div>
+          </div>
+        </div>
+      </div>
+
+      <button class="btn btn-primary" id="saveEpBtn" style="width:100%;justify-content:center;margin-top:6px;">${isEdit?'Save changes':'Add episode'}</button>
+    </div>
+  </div>`);
+  document.body.appendChild(overlay);
+
+  // status toggle
+  let epStatus = episode?.status || 'released';
+  function setEpStatus(s){
+    epStatus = s;
+    overlay.querySelectorAll('#epStatusToggle .seg-btn').forEach(b=>b.classList.toggle('active', b.dataset.status===s));
+    $('#epReleasedFields', overlay).classList.toggle('hidden', s!=='released');
+    $('#epComingFields', overlay).classList.toggle('hidden', s!=='coming_soon');
+  }
+  overlay.querySelectorAll('#epStatusToggle .seg-btn').forEach(b=>b.addEventListener('click', ()=>setEpStatus(b.dataset.status)));
+  setEpStatus(epStatus);
+
+  // video mode toggle (released)
+  const existingVideoIsUpload = episode?.video_url && episode.video_url.indexOf(SUPABASE_URL) === 0;
+  let epVideoMode = existingVideoIsUpload || !episode?.video_url ? 'file' : 'link';
+  function setEpVideoMode(mode){
+    epVideoMode = mode;
+    overlay.querySelectorAll('#epVideoModeToggle .seg-btn').forEach(b=>b.classList.toggle('active', b.dataset.mode===mode));
+    $('#epVideoFileMode', overlay).classList.toggle('hidden', mode!=='file');
+    $('#epVideoLinkMode', overlay).classList.toggle('hidden', mode!=='link');
+  }
+  overlay.querySelectorAll('#epVideoModeToggle .seg-btn').forEach(b=>b.addEventListener('click', ()=>setEpVideoMode(b.dataset.mode)));
+  setEpVideoMode(epVideoMode);
+  if(!existingVideoIsUpload && episode?.video_url) $('#eVideoUrl', overlay).value = episode.video_url;
+
+  // bg mode toggle (coming soon)
+  const existingBgIsUpload = episode?.bg_media_url && episode.bg_media_url.indexOf(SUPABASE_URL) === 0;
+  let epBgMode = existingBgIsUpload || !episode?.bg_media_url ? 'file' : 'link';
+  function setEpBgMode(mode){
+    epBgMode = mode;
+    overlay.querySelectorAll('#epBgModeToggle .seg-btn').forEach(b=>b.classList.toggle('active', b.dataset.mode===mode));
+    $('#epBgFileMode', overlay).classList.toggle('hidden', mode!=='file');
+    $('#epBgLinkMode', overlay).classList.toggle('hidden', mode!=='link');
+  }
+  overlay.querySelectorAll('#epBgModeToggle .seg-btn').forEach(b=>b.addEventListener('click', ()=>setEpBgMode(b.dataset.mode)));
+  setEpBgMode(epBgMode);
+  if(!existingBgIsUpload && episode?.bg_media_url) $('#eBgUrl', overlay).value = episode.bg_media_url;
+
+  // fade toggle
+  let fadeOn = episode?.bg_fade !== false;
+  function syncFadeBtn(){
+    $('#eFadeToggle', overlay).innerHTML = fadeOn ? '<i class="fa-solid fa-toggle-on"></i>&nbsp;On' : '<i class="fa-solid fa-toggle-off"></i>&nbsp;Off';
+  }
+  syncFadeBtn();
+  $('#eFadeToggle', overlay).addEventListener('click', ()=>{ fadeOn = !fadeOn; syncFadeBtn(); });
+
+  // speed slider label + enable-state based on detected media type
+  let detectedBgType = guessMediaType(episode?.bg_media_url);
+  function syncSpeedUI(){
+    const speedInput = $('#eSpeed', overlay);
+    const isVideo = detectedBgType==='video';
+    speedInput.disabled = !isVideo;
+    speedInput.style.opacity = isVideo ? '1' : '.4';
+    $('#speedLabel', overlay).textContent = isVideo ? parseFloat(speedInput.value).toFixed(2)+'×' : 'Only applies to video backgrounds';
+  }
+  $('#eSpeed', overlay).addEventListener('input', e=>{ $('#speedLabel', overlay).textContent = parseFloat(e.target.value).toFixed(2)+'×'; });
+  syncSpeedUI();
+
+  overlay.addEventListener('click', e=>{ if(e.target===overlay) overlay.remove(); });
+  $('#epModalCloseBtn', overlay).addEventListener('click', ()=>overlay.remove());
+
+  $('#eVideoFile', overlay).addEventListener('change', e=>{
+    const file = e.target.files[0]; if(!file) return;
+    pendingEpVideoFile = file;
+    $('#eVideoFname', overlay).textContent = `${file.name} (${(file.size/1024/1024).toFixed(1)} MB)`;
+  });
+  $('#eBgFile', overlay).addEventListener('change', e=>{
+    const file = e.target.files[0]; if(!file) return;
+    pendingEpBgFile = file;
+    $('#eBgFname', overlay).textContent = file.name;
+    detectedBgType = file.type.startsWith('video/') ? 'video' : 'image';
+    syncSpeedUI();
+  });
+  $('#eBgUrl', overlay).addEventListener('input', e=>{
+    detectedBgType = guessMediaType(e.target.value);
+    syncSpeedUI();
+  });
+
+  $('#saveEpBtn', overlay).addEventListener('click', async ()=>{
+    const epNum = parseInt($('#eNum', overlay).value);
+    if(!epNum){ toast('Episode number is required.','error'); return; }
+    const btn = $('#saveEpBtn', overlay);
+    btn.innerHTML = '<span class="spinner"></span> Saving…'; btn.disabled = true;
+
+    try{
+      let videoUrl = episode?.video_url || null;
+      if(epStatus==='released'){
+        if(epVideoMode==='file'){
+          if(pendingEpVideoFile){
+            videoUrl = await uploadToBucket('videos', pendingEpVideoFile, (pct)=>{
+              const track = $('#epVideoProgressTrack', overlay), fill = $('#epVideoProgressFill', overlay), lbl = $('#epVideoProgressLabel', overlay);
+              track.style.display='block'; lbl.style.display='block';
+              fill.style.width = pct+'%'; lbl.textContent = 'Uploading… '+pct+'%';
+            });
+          }
+        } else {
+          videoUrl = $('#eVideoUrl', overlay).value.trim() || null;
+        }
+      }
+
+      let bgUrl = episode?.bg_media_url || null;
+      let bgType = detectedBgType;
+      if(epStatus==='coming_soon'){
+        if(epBgMode==='file'){
+          if(pendingEpBgFile){
+            bgUrl = await uploadToBucket('gifs', pendingEpBgFile, null);
+            bgType = pendingEpBgFile.type.startsWith('video/') ? 'video' : 'image';
+          }
+        } else {
+          bgUrl = $('#eBgUrl', overlay).value.trim() || null;
+          bgType = guessMediaType(bgUrl);
+        }
+      }
+
+      const payload = {
+        movie_id: movieId,
+        season: parseInt($('#eSeason', overlay).value) || 1,
+        episode_number: epNum,
+        title: $('#eTitle', overlay).value.trim() || null,
+        status: epStatus,
+        video_url: epStatus==='released' ? videoUrl : null,
+        release_date: epStatus==='coming_soon' ? ($('#eReleaseDate', overlay).value || null) : null,
+        bg_media_url: epStatus==='coming_soon' ? bgUrl : null,
+        bg_media_type: bgType,
+        bg_fade: fadeOn,
+        bg_speed: parseFloat($('#eSpeed', overlay).value) || 1,
+      };
+      let res;
+      if(isEdit) res = await supabase.from('episodes').update(payload).eq('id', episode.id).select();
+      else res = await supabase.from('episodes').insert(payload).select();
+      if(res.error) throw res.error;
+
+      overlay.remove();
+      toast(isEdit?'Episode updated!':'Episode added!','success');
+      await loadEpisodes(selectedMovieId);
+      renderEpisodeRows();
+    }catch(err){
+      toast('Save failed: '+(err.message||err),'error');
+      btn.innerHTML = isEdit?'Save changes':'Add episode'; btn.disabled = false;
+    }
+  });
+}
+
+/* ---------- settings tab ---------- */
+function renderSettingsTab(){
+  const c = document.getElementById('tabContent');
+  c.innerHTML = `
+    <div class="page-head"><div><h1>Settings</h1><p>Connection and account info.</p></div></div>
+    <div class="settings-card">
+      <div class="settings-row"><div><div class="l">Signed in as</div><div class="d">${escapeHtml(currentUser?.email||'')}</div></div></div>
+      <div class="settings-row"><div><div class="l">Connected project</div><div class="d">${SUPABASE_URL.replace(/^https?:\/\//,'')}</div></div></div>
+      <div class="settings-row"><div><div class="l">Storage buckets</div><div class="d">posters, videos</div></div></div>
+    </div>`;
+}
+
+/* =====================================================
+   ADD / EDIT MODAL — with real device video upload
+===================================================== */
+let pendingPosterFile = null;
+let pendingVideoFile = null;
+
+function openMovieModal(movie){
+  pendingPosterFile = null;
+  pendingVideoFile = null;
+  const isEdit = !!movie;
+  const overlay = el(`
+  <div class="modal-overlay" id="movieModalOverlay">
+    <div class="modal-box">
+      <div class="modal-top">
+        <div><h2>${isEdit?'Edit movie':'Add a movie'}</h2><p>${isEdit?'Update the details below.':'Fill in the details and upload your files.'}</p></div>
+        <button class="btn-icon" id="modalCloseBtn"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="field"><label>Title</label><input id="mTitle" value="${escapeHtml(movie?.title||'')}" placeholder="e.g. Ember Requiem"></div>
+      <div class="field" id="f-desc">
+        <label>Description <span style="color:var(--danger)">*</span></label>
+        <textarea id="mDesc" rows="3" placeholder="What's this one about?">${escapeHtml(movie?.description||'')}</textarea>
+        <div class="field-error">A description is required.</div>
+      </div>
+      <div class="two-col">
+        <div class="field"><label>Genre</label><input id="mGenre" value="${escapeHtml(movie?.genre||'')}" placeholder="Action, Fantasy"></div>
+        <div class="field"><label>Year</label><input id="mYear" type="number" value="${movie?.year||''}" placeholder="2024"></div>
+      </div>
+      <div class="two-col">
+        <div class="field"><label>Rating (0–10)</label><input id="mRating" type="number" step="0.1" min="0" max="10" value="${movie?.rating??''}" placeholder="8.5"></div>
+        <div class="field"><label>Status</label><select id="mStatus"><option ${movie?.status==='Ongoing'||!movie?.status?'selected':''}>Ongoing</option><option ${movie?.status==='Completed'?'selected':''}>Completed</option></select></div>
+      </div>
+      <div class="two-col">
+        <div class="field"><label>Type</label><select id="mType">
+          <option value="movie" ${(!movie?.type||movie?.type==='movie')?'selected':''}>Movie</option>
+          <option value="series" ${movie?.type==='series'?'selected':''}>Series</option>
+          <option value="short" ${movie?.type==='short'?'selected':''}>Short film</option>
+          <option value="anime" ${movie?.type==='anime'?'selected':''}>Anime</option>
+        </select></div>
+        <div class="field"><label>Language</label><select id="mLanguage">
+          <option value="kurdish" ${(!movie?.language||movie?.language==='kurdish')?'selected':''}>Kurdish</option>
+          <option value="farsi" ${movie?.language==='farsi'?'selected':''}>Farsi</option>
+          <option value="other" ${movie?.language==='other'?'selected':''}>Other</option>
+        </select></div>
+      </div>
+      <div class="two-col">
+        <div class="field"><label>Adult (18+)</label><button type="button" class="btn-icon" id="mAdultToggle" style="width:100%;justify-content:center;display:flex;"></button></div>
+        <div class="field"><label>Top 250</label><button type="button" class="btn-icon" id="mTop250Toggle" style="width:100%;justify-content:center;display:flex;"></button></div>
+      </div>
+      <div class="field">
+        <label>Coming soon</label>
+        <button type="button" class="btn-icon" id="mComingToggle" style="width:100%;justify-content:center;display:flex;"></button>
+      </div>
+      <div id="mComingFields" class="hidden">
+        <div class="field"><label>Release date (optional)</label><input id="mComingDate" type="date" value="${movie?.coming_soon_date||''}"></div>
+        <div class="field">
+          <label>Background (image/GIF or short looping video)</label>
+          <div class="seg-toggle" id="mBgModeToggle">
+            <button type="button" class="seg-btn" data-mode="file">Upload from device</button>
+            <button type="button" class="seg-btn" data-mode="link">Paste a link</button>
+          </div>
+          <div id="mBgFileMode">
+            <label class="upload-box" for="mBgFile"><i class="fa-solid fa-photo-film"></i> Click to choose an image, GIF, or video<div class="fname" id="mBgFname"></div><input id="mBgFile" type="file" accept="image/*,video/*"></label>
+          </div>
+          <div id="mBgLinkMode" class="hidden">
+            <input id="mBgUrl" placeholder="https://.../teaser.mp4 or .gif">
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="field"><label>Fade animation</label><button type="button" class="btn-icon" id="mFadeToggle" style="width:100%;justify-content:center;display:flex;"></button></div>
+          <div class="field"><label>Speed <span style="color:var(--text-dim);font-weight:400;">(video only)</span></label><input id="mSpeed" type="range" min="0.25" max="2" step="0.05" value="${movie?.bg_speed||1}"><div class="hint" id="mSpeedLabel">1.0×</div></div>
+        </div>
+      </div>
+      <div class="field">
+        <label>Poster image</label>
+        <div class="preview-thumb" id="posterPreview" style="${movie?.poster_url?`display:block;background-image:url('${escapeHtml(movie.poster_url)}')`:''}"></div>
+        <label class="upload-box" for="mPosterFile"><i class="fa-solid fa-image"></i> Click to choose an image<div class="fname" id="posterFname"></div><input id="mPosterFile" type="file" accept="image/*"></label>
+      </div>
+      <div class="field">
+        <label>Video</label>
+        <div class="seg-toggle" id="videoModeToggle">
+          <button type="button" class="seg-btn" data-mode="file">Upload from device</button>
+          <button type="button" class="seg-btn" data-mode="link">Paste a link</button>
+        </div>
+        <div id="videoFileMode">
+          <label class="upload-box" for="mVideoFile"><i class="fa-solid fa-file-video"></i> Click to choose a video from your device<div class="fname" id="videoFname"></div><input id="mVideoFile" type="file" accept="video/*"></label>
+          <div class="progress-track" id="videoProgressTrack"><div class="progress-fill" id="videoProgressFill"></div></div>
+          <div class="progress-label" id="videoProgressLabel"></div>
+          <div class="hint">Free Supabase plans cap uploads at 50MB — fine for short clips, not full movies.</div>
+        </div>
+        <div id="videoLinkMode" class="hidden">
+          <input id="mVideoUrl" placeholder="https://your-video-host.com/movie.mp4">
+          <div class="hint">Paste the link from your video host (e.g. Bunny.net, Cloudflare Stream) — good for full-length movies.</div>
+        </div>
+      </div>
+      <button class="btn btn-primary" id="saveMovieBtn" style="width:100%;justify-content:center;margin-top:6px;">${isEdit?'Save changes':'Add movie'}</button>
+    </div>
+  </div>`);
+  document.body.appendChild(overlay);
+
+  const existingIsUpload = movie?.video_url && movie.video_url.indexOf(SUPABASE_URL) === 0;
+  let videoMode = existingIsUpload || !movie?.video_url ? 'file' : 'link';
+  function setVideoMode(mode){
+    videoMode = mode;
+    overlay.querySelectorAll('#videoModeToggle .seg-btn').forEach(b=>b.classList.toggle('active', b.dataset.mode===mode));
+    $('#videoFileMode', overlay).classList.toggle('hidden', mode!=='file');
+    $('#videoLinkMode', overlay).classList.toggle('hidden', mode!=='link');
+  }
+  overlay.querySelectorAll('#videoModeToggle .seg-btn').forEach(b=>b.addEventListener('click', ()=>setVideoMode(b.dataset.mode)));
+  setVideoMode(videoMode);
+  if(!existingIsUpload && movie?.video_url) $('#mVideoUrl', overlay).value = movie.video_url;
+
+  // simple on/off toggle helper
+  function wireToggle(btnId, initial, onChange){
+    let val = initial;
+    const btn = document.getElementById(btnId);
+    function sync(){ btn.innerHTML = val ? '<i class="fa-solid fa-toggle-on"></i>&nbsp;On' : '<i class="fa-solid fa-toggle-off"></i>&nbsp;Off'; }
+    sync();
+    btn.addEventListener('click', ()=>{ val = !val; sync(); onChange(val); });
+    return { get: ()=>val };
+  }
+  const adultToggle = wireToggle('mAdultToggle', !!movie?.is_adult, ()=>{});
+  const top250Toggle = wireToggle('mTop250Toggle', !!movie?.is_top250, ()=>{});
+  const comingToggle = wireToggle('mComingToggle', !!movie?.is_coming_soon, (v)=>{
+    $('#mComingFields', overlay).classList.toggle('hidden', !v);
+  });
+  $('#mComingFields', overlay).classList.toggle('hidden', !comingToggle.get());
+  const fadeToggle = wireToggle('mFadeToggle', movie?.bg_fade!==false, ()=>{});
+
+  // movie-level "coming soon" background upload/link toggle
+  let pendingMBgFile = null;
+  const existingBgIsUpload = movie?.bg_media_url && movie.bg_media_url.indexOf(SUPABASE_URL) === 0;
+  let mBgMode = existingBgIsUpload || !movie?.bg_media_url ? 'file' : 'link';
+  let mBgType = guessMediaType(movie?.bg_media_url);
+  function setMBgMode(mode){
+    mBgMode = mode;
+    overlay.querySelectorAll('#mBgModeToggle .seg-btn').forEach(b=>b.classList.toggle('active', b.dataset.mode===mode));
+    $('#mBgFileMode', overlay).classList.toggle('hidden', mode!=='file');
+    $('#mBgLinkMode', overlay).classList.toggle('hidden', mode!=='link');
+  }
+  overlay.querySelectorAll('#mBgModeToggle .seg-btn').forEach(b=>b.addEventListener('click', ()=>setMBgMode(b.dataset.mode)));
+  setMBgMode(mBgMode);
+  if(!existingBgIsUpload && movie?.bg_media_url) $('#mBgUrl', overlay).value = movie.bg_media_url;
+  function syncMSpeedUI(){
+    const isVideo = mBgType==='video';
+    $('#mSpeed', overlay).disabled = !isVideo;
+    $('#mSpeed', overlay).style.opacity = isVideo ? '1' : '.4';
+    $('#mSpeedLabel', overlay).textContent = isVideo ? parseFloat($('#mSpeed', overlay).value).toFixed(2)+'×' : 'Only applies to video backgrounds';
+  }
+  syncMSpeedUI();
+  $('#mSpeed', overlay).addEventListener('input', e=>{ $('#mSpeedLabel', overlay).textContent = parseFloat(e.target.value).toFixed(2)+'×'; });
+  $('#mBgFile', overlay).addEventListener('change', e=>{
+    const file = e.target.files[0]; if(!file) return;
+    pendingMBgFile = file;
+    $('#mBgFname', overlay).textContent = file.name;
+    mBgType = file.type.startsWith('video/') ? 'video' : 'image';
+    syncMSpeedUI();
+  });
+  $('#mBgUrl', overlay).addEventListener('input', e=>{ mBgType = guessMediaType(e.target.value); syncMSpeedUI(); });
+
+
+  overlay.addEventListener('click', e=>{ if(e.target===overlay) overlay.remove(); });
+  $('#modalCloseBtn', overlay).addEventListener('click', ()=>overlay.remove());
+
+  $('#mPosterFile', overlay).addEventListener('change', e=>{
+    const file = e.target.files[0]; if(!file) return;
+    pendingPosterFile = file;
+    $('#posterFname', overlay).textContent = file.name;
+    const prev = $('#posterPreview', overlay);
+    prev.style.display = 'block';
+    prev.style.backgroundImage = `url('${URL.createObjectURL(file)}')`;
+  });
+  $('#mVideoFile', overlay).addEventListener('change', e=>{
+    const file = e.target.files[0]; if(!file) return;
+    pendingVideoFile = file;
+    const mb = (file.size/1024/1024).toFixed(1);
+    $('#videoFname', overlay).textContent = `${file.name} (${mb} MB)`;
+    if(file.size > 150*1024*1024) toast('That\'s a large file — upload may take a while and use a big chunk of your storage quota.','info');
+  });
+
+  $('#saveMovieBtn', overlay).addEventListener('click', async ()=>{
+    const title = $('#mTitle', overlay).value.trim();
+    const desc = $('#mDesc', overlay).value.trim();
+    let ok = true;
+    if(!title){ toast('A title is required.','error'); ok=false; }
+    $('#f-desc', overlay).classList.toggle('error', !desc); if(!desc) ok=false;
+    if(!ok) return;
+
+    const btn = $('#saveMovieBtn', overlay);
+    btn.innerHTML = '<span class="spinner"></span> Saving…'; btn.disabled = true;
+
+    try{
+      let posterUrl = movie?.poster_url || null;
+      if(pendingPosterFile){
+        posterUrl = await uploadToBucket('posters', pendingPosterFile, null);
+      }
+      let videoUrl = movie?.video_url || null;
+      if(videoMode==='file'){
+        if(pendingVideoFile){
+          videoUrl = await uploadToBucket('videos', pendingVideoFile, (pct)=>{
+            const track = $('#videoProgressTrack', overlay), fill = $('#videoProgressFill', overlay), lbl = $('#videoProgressLabel', overlay);
+            track.style.display='block'; lbl.style.display='block';
+            fill.style.width = pct+'%'; lbl.textContent = 'Uploading video… '+pct+'%';
+          });
+        }
+      } else {
+        videoUrl = $('#mVideoUrl', overlay).value.trim() || null;
+      }
+
+      let bgUrl = movie?.bg_media_url || null;
+      let bgType = mBgType;
+      if(comingToggle.get()){
+        if(mBgMode==='file'){
+          if(pendingMBgFile){
+            bgUrl = await uploadToBucket('gifs', pendingMBgFile, null);
+            bgType = pendingMBgFile.type.startsWith('video/') ? 'video' : 'image';
+          }
+        } else {
+          bgUrl = $('#mBgUrl', overlay).value.trim() || null;
+          bgType = guessMediaType(bgUrl);
+        }
+      }
+
+      const payload = {
+        title, description: desc,
+        genre: $('#mGenre', overlay).value.trim(),
+        year: parseInt($('#mYear', overlay).value) || null,
+        rating: parseFloat($('#mRating', overlay).value) || null,
+        status: $('#mStatus', overlay).value,
+        type: $('#mType', overlay).value,
+        language: $('#mLanguage', overlay).value,
+        is_adult: adultToggle.get(),
+        is_top250: top250Toggle.get(),
+        is_coming_soon: comingToggle.get(),
+        coming_soon_date: comingToggle.get() ? ($('#mComingDate', overlay).value || null) : null,
+        bg_media_url: comingToggle.get() ? bgUrl : null,
+        bg_media_type: bgType,
+        bg_fade: fadeToggle.get(),
+        bg_speed: parseFloat($('#mSpeed', overlay).value) || 1,
+        poster_url: posterUrl,
+        video_url: videoUrl,
+      };
+      let res;
+      if(isEdit) res = await supabase.from('movies').update(payload).eq('id', movie.id).select();
+      else res = await supabase.from('movies').insert(payload).select();
+      if(res.error) throw res.error;
+
+      overlay.remove();
+      toast(isEdit?'Movie updated!':'Movie added!','success');
+      loadMovies();
+    }catch(err){
+      toast('Save failed: '+(err.message||err),'error');
+      btn.innerHTML = isEdit?'Save changes':'Add movie'; btn.disabled = false;
+    }
+  });
+}
+
+/* Uploads a file to a Supabase Storage bucket with progress via XHR,
+   using the current user's access token so storage RLS policies apply. */
+async function uploadToBucket(bucket, file, onProgress){
+  const { data:{ session } } = await supabase.auth.getSession();
+  const token = session?.access_token;
+  if(!token) throw new Error('Your session expired — please log in again.');
+  const path = `${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g,'_')}`;
+  const uploadUrl = `${SUPABASE_URL}/storage/v1/object/${bucket}/${path}`;
+
+  await new Promise((resolve, reject)=>{
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', uploadUrl, true);
+    xhr.setRequestHeader('Authorization', 'Bearer '+token);
+    xhr.setRequestHeader('apikey', SUPABASE_KEY);
+    xhr.setRequestHeader('x-upsert', 'true');
+    xhr.upload.onprogress = (e)=>{
+      if(e.lengthComputable && onProgress) onProgress(Math.round((e.loaded/e.total)*100));
+    };
+    xhr.onload = ()=> xhr.status>=200 && xhr.status<300 ? resolve() : reject(new Error('Upload failed ('+xhr.status+'): '+xhr.responseText));
+    xhr.onerror = ()=> reject(new Error('Network error during upload.'));
+    xhr.send(file);
+  });
+
+  const { data: pub } = supabase.storage.from(bucket).getPublicUrl(path);
+  return pub.publicUrl;
+}
+
+/* =====================================================
+   BOOT
+===================================================== */
+async function boot(){
+  if(SUPABASE_URL.indexOf('PASTE_YOUR') === 0){
+    app.innerHTML = `<div class="center-screen"><div class="auth-card"><div class="logo">!</div><h1>Almost there</h1><p class="sub">Open this file and set <code>SUPABASE_URL</code> near the top of the &lt;script&gt; to your project's URL (Settings → API in Supabase), then reload.</p></div></div>`;
+    return;
+  }
+  try{
+    supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  }catch(e){
+    toast('Could not connect to Supabase — check the project URL.','error');
+    return;
+  }
+  const { data:{ session } } = await supabase.auth.getSession();
+  if(session?.user){ currentUser = session.user; renderShell(); }
+  else renderLogin();
+}
+boot();
+
+})();
+</script>
+              </body>
+            </html>

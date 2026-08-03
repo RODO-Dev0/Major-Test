@@ -192,6 +192,11 @@ a{color:inherit;text-decoration:none;}
 .search-box input{background:none;border:none;color:var(--text);width:100%;font-size:.86rem;}
 .search-box input:focus{outline:none;}
 .table-card{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;}
+.table-scroll{overflow-x:auto;}
+@media(max-width:640px){
+  .desc-cell{display:none;}
+  thead th:nth-child(3){display:none;}
+}
 table{width:100%;border-collapse:collapse;font-size:.87rem;}
 thead th{text-align:left;color:var(--text-dim);font-weight:600;font-size:.74rem;text-transform:uppercase;letter-spacing:.04em;padding:14px 16px;border-bottom:1px solid var(--border);background:var(--bg-elevated);}
 tbody td{padding:13px 16px;border-bottom:1px solid var(--border-soft);vertical-align:middle;}
@@ -205,6 +210,29 @@ tbody tr:hover{background:var(--bg-elevated);}
 .row-actions{display:flex;gap:8px;}
 .empty-row td{text-align:center;color:var(--text-dim);padding:60px 20px;}
 .empty-row i{font-size:1.8rem;color:var(--accent);display:block;margin-bottom:10px;}
+
+/* ---------- inline episode/season manager ---------- */
+.movie-row:hover{background:var(--bg-elevated);}
+.movie-row.expanded{background:var(--accent-soft);}
+.expand-toggle{width:28px;height:28px;}
+.expand-row td{padding:0;border-bottom:1px solid var(--border);background:var(--bg-elevated);}
+.episode-panel{padding:18px 20px 22px;}
+.empty-panel{display:flex;flex-direction:column;align-items:center;gap:12px;padding:26px 10px;color:var(--text-dim);text-align:center;}
+.empty-panel i{font-size:1.6rem;color:var(--accent);}
+.season-group{margin-bottom:18px;}
+.season-group:last-of-type{margin-bottom:10px;}
+.season-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;}
+.season-head span{font-weight:700;font-size:.92rem;display:flex;align-items:center;gap:8px;}
+.season-head i{color:var(--accent);}
+.ep-inline-list{display:flex;flex-direction:column;gap:8px;}
+.ep-inline-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:10px 12px;cursor:pointer;transition:border-color .15s;}
+.ep-inline-row:hover{border-color:var(--accent);}
+.ep-inline-row .ep-num{font-family:var(--font-display);font-weight:700;color:var(--accent);font-size:.86rem;flex-shrink:0;}
+.ep-inline-row .ep-title{flex:1;min-width:120px;font-size:.86rem;font-weight:600;}
+@media(max-width:640px){
+  .episode-panel{padding:14px;}
+  .ep-inline-row{font-size:.82rem;}
+}
 
 /* ---------- settings ---------- */
 .settings-card{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);padding:24px;max-width:520px;}
@@ -284,7 +312,7 @@ let searchQuery = '';
 
 const app = document.getElementById('app');
 
-/* =====================================================
+//* =====================================================
    LOGIN
 ===================================================== */
 function renderLogin(){
@@ -334,7 +362,6 @@ function renderShell(){
         <div class="tabs">
           <button class="tab-btn" data-tab="dashboard"><i class="fa-solid fa-gauge-high"></i><span class="tab-label">Dashboard</span></button>
           <button class="tab-btn" data-tab="movies"><i class="fa-solid fa-clapperboard"></i><span class="tab-label">Movies</span></button>
-          <button class="tab-btn" data-tab="episodes"><i class="fa-solid fa-list-ol"></i><span class="tab-label">Episodes</span></button>
           <button class="tab-btn" data-tab="settings"><i class="fa-solid fa-gear"></i><span class="tab-label">Settings</span></button>
         </div>
         <div class="user-chip">
@@ -373,7 +400,6 @@ async function loadMovies(){
 function renderTab(){
   if(activeTab==='dashboard') renderDashboard();
   else if(activeTab==='movies') renderMoviesTab();
-  else if(activeTab==='episodes') renderEpisodesTab();
   else renderSettingsTab();
 }
 
@@ -404,17 +430,19 @@ function renderMoviesTab(){
   const c = document.getElementById('tabContent');
   c.innerHTML = `
     <div class="page-head">
-      <div><h1>Movies</h1><p>Add, edit, and remove titles in your catalogue.</p></div>
+      <div><h1>Movies</h1><p>Tap a title to add or manage its seasons and episodes.</p></div>
       <button class="btn btn-primary" id="addBtn"><i class="fa-solid fa-plus"></i> Add movie</button>
     </div>
     <div class="toolbar">
       <div class="search-box"><i class="fa-solid fa-magnifying-glass" style="color:var(--text-dim);"></i><input id="searchInput" placeholder="Search movies…"></div>
     </div>
     <div class="table-card">
+      <div class="table-scroll">
       <table>
-        <thead><tr><th>Title</th><th>Description</th><th>Genre</th><th>Year</th><th>Video</th><th></th></tr></thead>
+        <thead><tr><th style="width:36px;"></th><th>Title</th><th>Description</th><th>Genre</th><th>Year</th><th></th></tr></thead>
         <tbody id="movieTbody"></tbody>
       </table>
+      </div>
     </div>`;
   $('#addBtn').addEventListener('click', ()=>openMovieModal(null));
   let deb;
@@ -425,6 +453,17 @@ function renderMoviesTab(){
   });
   renderMovieRows();
 }
+
+let expandedMovieId = null;
+let episodes = [];
+
+async function loadEpisodes(movieId){
+  if(!movieId){ episodes = []; return; }
+  const { data, error } = await supabase.from('episodes').select('*').eq('movie_id', movieId).order('season',{ascending:true}).order('episode_number',{ascending:true});
+  if(error){ toast('Could not load episodes: '+error.message,'error'); episodes = []; }
+  else episodes = data || [];
+}
+
 function renderMovieRows(){
   const tbody = document.getElementById('movieTbody');
   if(!tbody) return;
@@ -435,94 +474,92 @@ function renderMovieRows(){
     return;
   }
   tbody.innerHTML = list.map(m=>`
-    <tr>
+    <tr class="movie-row ${expandedMovieId===m.id?'expanded':''}" onclick="window.__toggleMovieExpand(${m.id})" style="cursor:pointer;">
+      <td><button class="btn-icon expand-toggle" title="Episodes &amp; seasons" onclick="event.stopPropagation();window.__toggleMovieExpand(${m.id})"><i class="fa-solid fa-chevron-${expandedMovieId===m.id?'down':'right'}"></i></button></td>
       <td><div class="thumb-cell"><div class="thumb" style="${m.poster_url?`background-image:url('${escapeHtml(m.poster_url)}')`:''}">${m.poster_url?'':'<i class=\"fa-solid fa-film\"></i>'}</div><span class="title">${escapeHtml(m.title)}</span></div></td>
       <td class="desc-cell" title="${escapeHtml(m.description||'')}">${escapeHtml(m.description||'—')}</td>
       <td>${m.genre?`<span class="pill">${escapeHtml(m.genre)}</span>`:'—'}</td>
       <td>${m.year||'—'}</td>
-      <td>${m.video_url?`<a class="btn-icon" href="${escapeHtml(m.video_url)}" target="_blank" rel="noopener" title="Open video"><i class="fa-solid fa-play"></i></a>`:`<span class="pill">Not uploaded</span>`}</td>
-      <td><div class="row-actions">
-        <button class="btn-icon" title="Edit" onclick="window.__editMovie(${m.id})"><i class="fa-solid fa-pen"></i></button>
-        <button class="btn-icon danger" title="Delete" onclick="window.__deleteMovie(${m.id})"><i class="fa-solid fa-trash"></i></button>
+      <td onclick="event.stopPropagation();"><div class="row-actions">
+        <button class="btn-icon" title="Edit movie" onclick="window.__editMovie(${m.id})"><i class="fa-solid fa-pen"></i></button>
+        <button class="btn-icon danger" title="Delete movie" onclick="window.__deleteMovie(${m.id})"><i class="fa-solid fa-trash"></i></button>
       </div></td>
-    </tr>`).join('');
+    </tr>
+    ${expandedMovieId===m.id ? `<tr class="expand-row"><td colspan="6" onclick="event.stopPropagation();"><div id="expand-panel-${m.id}" class="episode-panel"><i class="fa-solid fa-spinner fa-spin" style="color:var(--text-dim);"></i></div></td></tr>` : ''}
+  `).join('');
+
+  if(expandedMovieId){
+    const m = list.find(x=>x.id===expandedMovieId);
+    if(m){
+      (async ()=>{
+        await loadEpisodes(expandedMovieId);
+        renderEpisodePanel(expandedMovieId);
+      })();
+    }
+  }
 }
+
+window.__toggleMovieExpand = (id) => {
+  expandedMovieId = (expandedMovieId===id) ? null : id;
+  renderMovieRows();
+};
+
+function renderEpisodePanel(movieId){
+  const panel = document.getElementById('expand-panel-'+movieId);
+  if(!panel) return;
+  if(!episodes.length){
+    panel.innerHTML = `
+      <div class="empty-panel">
+        <i class="fa-solid fa-list-ol"></i>
+        <span>No episodes yet for this title.</span>
+        <button class="btn btn-primary" onclick="window.__addEpisode(${movieId}, 1)"><i class="fa-solid fa-plus"></i> Add first episode</button>
+      </div>`;
+    return;
+  }
+  const seasons = [...new Set(episodes.map(e=>e.season||1))].sort((a,b)=>a-b);
+  const nextSeason = Math.max(...seasons) + 1;
+  panel.innerHTML = seasons.map(s=>{
+    const eps = episodes.filter(e=>(e.season||1)===s);
+    const nextEpNum = Math.max(...eps.map(e=>e.episode_number)) + 1;
+    return `
+    <div class="season-group">
+      <div class="season-head">
+        <span><i class="fa-solid fa-layer-group"></i> Season ${s}</span>
+        <button class="btn btn-outline" onclick="window.__addEpisode(${movieId}, ${s}, ${nextEpNum})"><i class="fa-solid fa-plus"></i> Add episode</button>
+      </div>
+      <div class="ep-inline-list">
+        ${eps.map(e=>`
+          <div class="ep-inline-row" onclick="window.__editEpisode(${e.id})">
+            <span class="ep-num">E${e.episode_number}</span>
+            <span class="ep-title">${escapeHtml(e.title||'Episode '+e.episode_number)}</span>
+            ${e.status==='released' ? '<span class="pill" style="color:var(--success);border-color:rgba(63,207,142,.35);">Released</span>' : '<span class="pill" style="color:var(--accent);border-color:rgba(91,141,239,.35);">Coming soon</span>'}
+            <button class="btn-icon" title="Edit" onclick="event.stopPropagation();window.__editEpisode(${e.id})"><i class="fa-solid fa-pen"></i></button>
+            <button class="btn-icon danger" title="Delete" onclick="event.stopPropagation();window.__deleteEpisode(${e.id})"><i class="fa-solid fa-trash"></i></button>
+          </div>`).join('')}
+      </div>
+    </div>`;
+  }).join('') + `
+    <button class="btn btn-outline" style="width:100%;justify-content:center;margin-top:4px;" onclick="window.__addEpisode(${movieId}, ${nextSeason}, 1)"><i class="fa-solid fa-plus"></i> Add season ${nextSeason}</button>`;
+}
+
+window.__addEpisode = (movieId, season, epNum) => openEpisodeModal(null, movieId, season, epNum);
 window.__editMovie = id => openMovieModal(movies.find(m=>m.id===id));
 window.__deleteMovie = async id => {
   if(!confirm('Delete this movie? This can\'t be undone.')) return;
   const { error } = await supabase.from('movies').delete().eq('id', id);
   if(error){ toast('Delete failed: '+error.message,'error'); return; }
   movies = movies.filter(m=>m.id!==id);
+  if(expandedMovieId===id) expandedMovieId = null;
   renderTab();
   toast('Movie deleted','success');
 };
-
-/* ---------- episodes tab ---------- */
-let episodes = [];
-let selectedMovieId = null;
-
-async function loadEpisodes(movieId){
-  if(!movieId){ episodes = []; return; }
-  const { data, error } = await supabase.from('episodes').select('*').eq('movie_id', movieId).order('season',{ascending:true}).order('episode_number',{ascending:true});
-  if(error){ toast('Could not load episodes: '+error.message,'error'); episodes = []; }
-  else episodes = data || [];
-}
-
-function renderEpisodesTab(){
-  const c = document.getElementById('tabContent');
-  if(!selectedMovieId && movies.length) selectedMovieId = movies[0].id;
-  c.innerHTML = `
-    <div class="page-head">
-      <div><h1>Episodes &amp; Seasons</h1><p>Manage episodes per title, including "coming soon" placeholders.</p></div>
-      <button class="btn btn-primary" id="addEpBtn" ${movies.length?'':'disabled'}><i class="fa-solid fa-plus"></i> Add episode</button>
-    </div>
-    <div class="toolbar">
-      <select id="movieSelect" style="background:var(--bg-card);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:10px 14px;min-width:220px;">
-        ${movies.length ? movies.map(m=>`<option value="${m.id}" ${m.id===selectedMovieId?'selected':''}>${escapeHtml(m.title)}</option>`).join('') : '<option>Add a movie first</option>'}
-      </select>
-    </div>
-    <div class="table-card">
-      <table>
-        <thead><tr><th>S/E</th><th>Title</th><th>Status</th><th>Coming date</th><th>Video</th><th></th></tr></thead>
-        <tbody id="epTbody"><tr class="empty-row"><td colspan="6"><i class="fa-solid fa-spinner fa-spin"></i>Loading…</td></tr></tbody>
-      </table>
-    </div>`;
-  $('#movieSelect').addEventListener('change', async e=>{
-    selectedMovieId = parseInt(e.target.value);
-    await loadEpisodes(selectedMovieId);
-    renderEpisodeRows();
-  });
-  $('#addEpBtn').addEventListener('click', ()=>openEpisodeModal(null));
-  (async ()=>{ await loadEpisodes(selectedMovieId); renderEpisodeRows(); })();
-}
-
-function renderEpisodeRows(){
-  const tbody = document.getElementById('epTbody');
-  if(!tbody) return;
-  if(!episodes.length){
-    tbody.innerHTML = `<tr class="empty-row"><td colspan="6"><i class="fa-solid fa-list-ol"></i>No episodes yet for this title.</td></tr>`;
-    return;
-  }
-  tbody.innerHTML = episodes.map(e=>`
-    <tr>
-      <td>S${e.season||1} · E${e.episode_number}</td>
-      <td>${escapeHtml(e.title||'Episode '+e.episode_number)}</td>
-      <td>${e.status==='released' ? '<span class="pill" style="color:var(--success);border-color:rgba(63,207,142,.35);">Released</span>' : '<span class="pill" style="color:var(--accent);border-color:rgba(91,141,239,.35);">Coming soon</span>'}</td>
-      <td>${e.release_date || '—'}</td>
-      <td>${e.video_url?`<a class="btn-icon" href="${escapeHtml(e.video_url)}" target="_blank" rel="noopener" title="Open video"><i class="fa-solid fa-play"></i></a>`:'—'}</td>
-      <td><div class="row-actions">
-        <button class="btn-icon" title="Edit" onclick="window.__editEpisode(${e.id})"><i class="fa-solid fa-pen"></i></button>
-        <button class="btn-icon danger" title="Delete" onclick="window.__deleteEpisode(${e.id})"><i class="fa-solid fa-trash"></i></button>
-      </div></td>
-    </tr>`).join('');
-}
 window.__editEpisode = id => openEpisodeModal(episodes.find(e=>e.id===id));
 window.__deleteEpisode = async id => {
   if(!confirm('Delete this episode?')) return;
   const { error } = await supabase.from('episodes').delete().eq('id', id);
   if(error){ toast('Delete failed: '+error.message,'error'); return; }
   episodes = episodes.filter(e=>e.id!==id);
-  renderEpisodeRows();
+  renderEpisodePanel(expandedMovieId);
   toast('Episode deleted','success');
 };
 
@@ -533,11 +570,11 @@ function guessMediaType(urlOrName){
   return /\.(mp4|webm|mov|m4v)(\?|$)/i.test(urlOrName||'') ? 'video' : 'image';
 }
 
-function openEpisodeModal(episode){
+function openEpisodeModal(episode, movieIdOverride, seasonOverride, epNumOverride){
   pendingEpVideoFile = null;
   pendingEpBgFile = null;
   const isEdit = !!episode;
-  const movieId = episode?.movie_id || selectedMovieId;
+  const movieId = episode?.movie_id || movieIdOverride;
   const overlay = el(`
   <div class="modal-overlay" id="epModalOverlay">
     <div class="modal-box">
@@ -546,8 +583,8 @@ function openEpisodeModal(episode){
         <button class="btn-icon" id="epModalCloseBtn"><i class="fa-solid fa-xmark"></i></button>
       </div>
       <div class="two-col">
-        <div class="field"><label>Season</label><input id="eSeason" type="number" min="1" value="${episode?.season||1}"></div>
-        <div class="field"><label>Episode #</label><input id="eNum" type="number" min="1" value="${episode?.episode_number||''}"></div>
+        <div class="field"><label>Season</label><input id="eSeason" type="number" min="1" value="${episode?.season || seasonOverride || 1}"></div>
+        <div class="field"><label>Episode #</label><input id="eNum" type="number" min="1" value="${episode?.episode_number || epNumOverride || ''}"></div>
       </div>
       <div class="field"><label>Title (optional)</label><input id="eTitle" value="${escapeHtml(episode?.title||'')}" placeholder="e.g. The Ash Frontier"></div>
 
@@ -746,8 +783,8 @@ function openEpisodeModal(episode){
 
       overlay.remove();
       toast(isEdit?'Episode updated!':'Episode added!','success');
-      await loadEpisodes(selectedMovieId);
-      renderEpisodeRows();
+      await loadEpisodes(movieId);
+      renderEpisodePanel(movieId);
     }catch(err){
       toast('Save failed: '+(err.message||err),'error');
       btn.innerHTML = isEdit?'Save changes':'Add episode'; btn.disabled = false;
@@ -1072,5 +1109,5 @@ boot();
 
 })();
 </script>
-              </body>
-            </html>
+</body>
+</html>
